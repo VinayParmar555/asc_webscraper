@@ -115,6 +115,18 @@ def login(page):
     sys.exit("Login failed (the password form was still there after 3 min). Check the credentials in .env.")
 
 
+def snapshot(page):
+    """HTML + links of the page and all its frames (the portal is a frameset)."""
+    parts, links = [], []
+    for fr in page.frames:
+        try:
+            parts.append(f"<!-- FRAME name={fr.name!r} url={fr.url} -->\n{fr.content()}")
+            links += fr.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
+        except Exception:
+            pass  # frame detached
+    return "\n".join(parts), list(dict.fromkeys(links))
+
+
 def open_session(p, headless=False, on_response=None):
     """Launch browser, reuse saved session if valid, else log in. Returns (browser, ctx, page)."""
     browser = p.chromium.launch(headless=headless)

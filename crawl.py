@@ -15,7 +15,7 @@ import time
 from collections import deque
 from urllib.parse import urldefrag, urlparse
 
-from common import ASC_RE, OUT, START_URL, login, open_session, settle, sync_playwright
+from common import ASC_RE, OUT, START_URL, login, open_session, settle, snapshot, sync_playwright
 
 SKIP_EXT = re.compile(
     r"\.(pdf|jpe?g|png|gif|svg|ico|zip|rar|docx?|xlsx?|pptx?|css|js|mp4|mp3)(\?.*)?$", re.I
@@ -63,8 +63,7 @@ def main():
                         login(page)
                         page.goto(url, wait_until="domcontentloaded")
                         settle(page)
-                    html = page.content()
-                    links = page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
+                    html, links = snapshot(page)  # includes all frames
                 except Exception as e:
                     print(f"[skip] {url} -> {e}")
                     continue
