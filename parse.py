@@ -1,11 +1,21 @@
-"""Step 3: parse saved HTML (offline) into one courses.json / courses.csv / courses.html.
+"""Step 3: parse the saved HTML (offline) into courses / offerings files.
 
-`extract_courses()` is a generic table-based guess. Once the real page structure is known,
-this function gets customized (selectors / JSON API).
+Reads what crawl.py saved in output/raw/:
+    departments.json      department list (prefix codes, names, counts)
+    lists/*.html          one "Running Courses" list per department
+    courses/*.html        one course detail page per distinct course code
+
+Writes:
+    output/offerings.json/.csv   one row per course offering (code, instructor, slot, division, ...)
+    output/courses.json/.csv/.html   one row per distinct course (credits, description, ...)
+
+Nothing here touches the network, so it can be re-run as often as needed.
 """
 import csv
 import html
 import json
+import re
+from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -13,22 +23,127 @@ from common import OUT
 
 RAW = OUT / "raw"
 
+# Columns of the course list table (column 0 is a running number that DataTables rewrites; skipped)
+LIST_COLS = [
+    "type",
+    "course_code",
+    "course_name",
+    "course_type",
+    "content_category",
+    "instructors",
+    "venue",
+    "slot",
+    "division",
+    "registration_limit",
+    "restrictions",
+    "division_definition",
+]
 
-def extract_courses(soup, url):
-    """Return list of dicts, one per course. CUSTOMIZE after seeing real structure."""
+# Field label on the course detail page -> output key
+DETAIL_FIELDS = {
+    "course name": "name",
+    "total credits": "credits",
+    "type": "type",
+    "lecture": "lecture",
+    "tutorial": "tutorial",
+    "practical": "practical",
+    "selfstudy": "selfstudy",
+    "half semester": "half_semester",
+    "text reference": "text_reference",
+    "description": "description",
+    "last update": "last_update",
+}
+DETAIL_KEYS = list(DETAIL_FIELDS.values())
+
+
+def clean(text):
+    return re.sub(r"\s+", " ", (text or "").replace("\xa0", " ")).strip()
+
+
+def cell_text(td):
+    """Text of a table cell; separate lines (<br>, <hr>) are joined with ' | '."""
+    parts = [clean(s) for s in td.stripped_strings]
+    return " | ".join(p for p in parts if p)
+
+
+def parse_departments(html_text):
+    """Department list page -> [{deptcd, name, course_count, href}] (one per RunningCourses link)."""
+    soup = BeautifulSoup(html_text, "lxml")
+    depts, seen = [], set()
+    for a in soup.select("a[href*='RunningCourses.jsp']"):
+        href = a.get("href", "")
+        deptcd = parse_qs(urlparse(href).query).get("deptcd", [""])[0]
+        if not deptcd or deptcd in seen:
+            continue
+        seen.add(deptcd)
+        tr = a.find_parent("tr")
+        tds = tr.find_all("td", recursive=False) if tr else []
+        name = clean(tds[1].get_text(" ")) if len(tds) > 1 else ""
+        count = clean(tds[2].get_text(" ")) if len(tds) > 2 else ""
+        depts.append(
+            {
+                "deptcd": deptcd,
+                "name": name,
+                "course_count": int(count) if count.isdigit() else None,
+                "href": href,
+            }
+        )
+    return depts
+
+
+def parse_course_list(html_text):
+    """Course list page -> (meta, rows). Rows are dicts keyed by LIST_COLS (+ detail_href).
+
+    Rows can have fewer cells than the header, so missing cells become ''.
+    """
+    soup = BeautifulSoup(html_text, "lxml")
+    dept = soup.find("input", attrs={"name": "deptcd"})
+    year = soup.select_one("select[name=year] option[selected]")
+    sem = soup.select_one("select[name=semester] option[selected]")
+    meta = {
+        "deptcd": dept.get("value", "") if dept else "",
+        "year": year.get("value", "") if year else "",
+        "semester": sem.get("value", "") if sem else "",
+    }
+
     rows = []
-    for table in soup.find_all("table"):
-        trs = table.find_all("tr")
-        if len(trs) < 2:
+    table = soup.find("table", id="myTable")
+    tbody = table.find("tbody") if table else None
+    for tr in tbody.find_all("tr", recursive=False) if tbody else []:
+        tds = tr.find_all("td", recursive=False)
+        if len(tds) < 4:  # "no data" placeholder row
             continue
-        headers = [c.get_text(" ", strip=True).lower() for c in trs[0].find_all(["th", "td"])]
-        if not any("course" in h or "code" in h for h in headers):
+        cells = [cell_text(td) for td in tds[1:]]
+        cells += [""] * (len(LIST_COLS) - len(cells))
+        row = dict(zip(LIST_COLS, cells))
+        link = tds[2].find("a")
+        if link:
+            row["course_code"] = clean(link.get_text(" "))
+            row["detail_href"] = link.get("href", "")
+        else:
+            row["detail_href"] = ""
+        if row["course_code"]:
+            rows.append(row)
+    return meta, rows
+
+
+def parse_course_detail(html_text):
+    """Course detail page (Field/Content table) -> dict with DETAIL_KEYS plus course_code."""
+    soup = BeautifulSoup(html_text, "lxml")
+    out = {}
+    title = soup.title.get_text() if soup.title else ""
+    m = re.search(r"COURSE INFO for\s+(.+)$", clean(title))
+    out["course_code"] = m.group(1).strip() if m else ""
+    for tr in soup.find_all("tr"):
+        tds = tr.find_all("td", recursive=False)
+        if len(tds) < 2:
             continue
-        for tr in trs[1:]:
-            cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
-            if len(cells) == len(headers) and any(cells):
-                rows.append({**dict(zip(headers, cells)), "source_url": url})
-    return rows
+        key = DETAIL_FIELDS.get(clean(tds[0].get_text(" ")).lower())
+        if key and key not in out:
+            out[key] = clean(tds[1].get_text(" "))
+    for k in DETAIL_KEYS:
+        out.setdefault(k, "")
+    return out
 
 
 def write_html(courses, keys, path):
@@ -51,34 +166,76 @@ r.style.display=r.innerText.toLowerCase().includes(q)?'':'none')}}</script>""",
     )
 
 
-def main():
-    index_path = RAW / "index.json"
-    if not index_path.exists():
-        raise SystemExit("Run `python crawl.py` first (output/raw/index.json not found).")
-    index = json.loads(index_path.read_text("utf-8"))
-
-    courses, pages = [], []
-    for url, meta in index.items():
-        soup = BeautifulSoup((RAW / meta["file"]).read_text("utf-8"), "lxml")
-        pages.append({"url": url, "title": meta["title"], "text": soup.get_text("\n", strip=True)})
-        courses.extend(extract_courses(soup, url))
-
-    # fallback dump: plain text of every page, so nothing gets missed
-    (OUT / "pages.json").write_text(json.dumps(pages, indent=2, ensure_ascii=False), "utf-8")
-
-    if not courses:
-        print(f"No courses extracted ({len(pages)} pages parsed).")
-        print("Check output/pages.json and edit extract_courses() to match the real structure.")
-        return
-
-    keys = list(dict.fromkeys(k for c in courses for k in c))
-    (OUT / "courses.json").write_text(json.dumps(courses, indent=2, ensure_ascii=False), "utf-8")
-    with open(OUT / "courses.csv", "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=keys)
+def write_table(rows, keys, stem):
+    """Write rows to output/<stem>.json and .csv."""
+    flat = [{k: ("; ".join(v) if isinstance(v, list) else v) for k, v in r.items()} for r in rows]
+    (OUT / f"{stem}.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), "utf-8")
+    with open(OUT / f"{stem}.csv", "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         w.writeheader()
-        w.writerows(courses)
-    write_html(courses, keys, OUT / "courses.html")
-    print(f"{len(courses)} courses -> output/courses.json, courses.csv, courses.html")
+        w.writerows(flat)
+    return flat
+
+
+def main():
+    list_files = sorted((RAW / "lists").glob("*.html"))
+    if not list_files:
+        raise SystemExit("No course lists found. Run `python crawl.py` first (see its --help).")
+
+    dept_file = RAW / "departments.json"
+    dept_names = {}
+    if dept_file.exists():
+        dept_names = {d["deptcd"]: d["name"] for d in json.loads(dept_file.read_text("utf-8"))}
+
+    # 1) offerings: one row per list row; identical rows seen under several departments are merged
+    offerings = {}
+    for f in list_files:
+        meta, rows = parse_course_list(f.read_text("utf-8"))
+        for r in rows:
+            r = {k: v for k, v in r.items() if k != "detail_href"}
+            key = (meta["year"], meta["semester"], *(r[c] for c in LIST_COLS))
+            o = offerings.setdefault(
+                key, {"year": meta["year"], "semester": meta["semester"], **r, "departments": []}
+            )
+            if meta["deptcd"] not in o["departments"]:
+                o["departments"].append(meta["deptcd"])
+    offer_rows = list(offerings.values())
+    offer_keys = ["year", "semester", *LIST_COLS, "departments"]
+    write_table(offer_rows, offer_keys, "offerings")
+
+    # 2) distinct courses: detail page fields + the departments they were listed under
+    details = {}
+    for f in sorted((RAW / "courses").glob("*.html")):
+        d = parse_course_detail(f.read_text("utf-8"))
+        if d["course_code"]:
+            details[d["course_code"]] = d
+
+    by_code = {}
+    for o in offer_rows:
+        c = by_code.setdefault(
+            o["course_code"], {"course_code": o["course_code"], "list_name": o["course_name"], "departments": [], "offerings": 0}
+        )
+        c["offerings"] += 1
+        for dept in o["departments"]:
+            if dept not in c["departments"]:
+                c["departments"].append(dept)
+
+    courses = []
+    for code in sorted(by_code):
+        d = details.get(code)
+        row = {**by_code[code], "has_detail": bool(d)}
+        for k in DETAIL_KEYS:
+            row[k] = d[k] if d else ""
+        courses.append(row)
+    course_keys = ["course_code", "name", "list_name", "departments", "offerings", "has_detail", *DETAIL_KEYS[1:]]
+    flat = write_table(courses, course_keys, "courses")
+    write_html(flat, course_keys, OUT / "courses.html")
+
+    missing = sum(1 for c in courses if not c["has_detail"])
+    print(f"{len(offer_rows)} offerings from {len(list_files)} department lists -> output/offerings.json, offerings.csv")
+    print(f"{len(courses)} distinct courses ({missing} without a detail page yet) -> output/courses.json, courses.csv, courses.html")
+    if dept_names:
+        print(f"Departments crawled: {', '.join(sorted({d for o in offer_rows for d in o['departments']}))}")
 
 
 if __name__ == "__main__":
