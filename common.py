@@ -2,13 +2,15 @@
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright  # noqa: F401  (re-exported)
 
-load_dotenv()
+# Always load .env from this file's folder, no matter where the script is run from
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 BASE = "https://asc.iitb.ac.in"
 START_URL = f"{BASE}/acadmenu"
@@ -18,9 +20,10 @@ ASC_RE = re.compile(r"^https://asc\.iitb\.ac\.in")
 
 
 def get_creds():
-    user, pwd = os.getenv("IITB_USER"), os.getenv("IITB_PASS")
+    user = (os.getenv("IITB_USER") or "").strip()
+    pwd = (os.getenv("IITB_PASS") or "").strip()
     if not user or not pwd:
-        sys.exit("`.env` file mein IITB_USER aur IITB_PASS set karo (.env.example dekho).")
+        sys.exit("Set IITB_USER and IITB_PASS in the `.env` file (see .env.example).")
     return user, pwd
 
 
@@ -32,21 +35,51 @@ def settle(page, timeout=15000):
         pass
 
 
-def needs_login(page):
-    return page.locator("input[type=password]").count() > 0
+def pw_frame(page):
+    """Return the frame (main page or iframe/frameset) that has a password box, else None."""
+    for fr in page.frames:
+        try:
+            if fr.locator("input[type=password]").count():
+                return fr
+        except Exception:
+            pass  # frame was detached
+    return None
 
 
-def _fill_username(page, user):
-    box = page.locator(
+def needs_login(page, wait_ms=5000):
+    """True if a login form shows up in any frame. Frames load late, so wait a bit."""
+    end = time.time() + wait_ms / 1000
+    while True:
+        if pw_frame(page):
+            return True
+        if time.time() >= end:
+            return False
+        page.wait_for_timeout(300)
+
+
+def _fill_username(frame, user):
+    box = frame.locator(
         "input:not([type=password]):not([type=hidden]):not([type=submit])"
-        ":not([type=checkbox]):not([type=radio]):not([type=button])"
+        ":not([type=checkbox]):not([type=radio]):not([type=button]):not([type=image])"
     ).first
     box.wait_for(state="visible", timeout=15000)
     box.fill(user)
 
 
+def _submit(frame, pw):
+    """Click the Login button if there is one, else press Enter in the password box."""
+    btn = frame.locator(
+        "input[type=submit], input[type=image], input[type=button][value*=login i], "
+        "button[type=submit], button:has-text('Login')"
+    ).first
+    if btn.count():
+        btn.click()
+    else:
+        pw.press("Enter")
+
+
 def login(page):
-    """Generic SSO login: no hardcoded selectors, works for 1-step and 2-step forms."""
+    """Login works for: SSO redirect, form inside a frame, 1-step and 2-step forms."""
     user, pwd = get_creds()
 
     sso = page.get_by_text(re.compile(r"continue to sso", re.I))
@@ -54,20 +87,32 @@ def login(page):
         sso.first.click()
         page.wait_for_load_state("domcontentloaded")
 
-    pw = page.locator("input[type=password]").first
-    try:
-        pw.wait_for(state="visible", timeout=8000)
-        _fill_username(page, user)  # username + password on the same page
-    except PWTimeout:
-        _fill_username(page, user)  # two-step form: username first
+    if not needs_login(page, wait_ms=20000):
+        print("No login form found, probably already logged in.")
+        return
+    fr = pw_frame(page)
+    pw = fr.locator("input[type=password]").first
+
+    if pw.is_visible():
+        _fill_username(fr, user)  # username + password on the same form
+    else:
+        _fill_username(fr, user)  # two-step form: username first
         page.keyboard.press("Enter")
         pw.wait_for(state="visible", timeout=20000)
 
     pw.fill(pwd)
-    pw.press("Enter")
-    print("Login submit kiya. OTP/captcha aaye to browser mein khud complete karo (3 min wait)...")
-    page.wait_for_url(ASC_RE, timeout=180_000)
-    settle(page)
+    _submit(fr, pw)
+    print("Login submitted, waiting for the result... (if OTP/captcha appears, complete it in the browser; 3 min)")
+
+    # Success = no password box left in any frame (don't rely on the URL changing)
+    end = time.time() + 180
+    while time.time() < end:
+        page.wait_for_timeout(1000)
+        if not pw_frame(page):
+            settle(page)
+            print("Logged in.")
+            return
+    sys.exit("Login failed (the password form was still there after 3 min). Check the credentials in .env.")
 
 
 def open_session(p, headless=False, on_response=None):

@@ -1,7 +1,7 @@
 """Step 3: parse saved HTML (offline) into one courses.json / courses.csv / courses.html.
 
-`extract_courses()` ek generic table-based guess hai. Real page structure dekhne ke baad
-isi function ko customize karenge (selectors / JSON API ke hisaab se).
+`extract_courses()` is a generic table-based guess. Once the real page structure is known,
+this function gets customized (selectors / JSON API).
 """
 import csv
 import html
@@ -54,7 +54,7 @@ r.style.display=r.innerText.toLowerCase().includes(q)?'':'none')}}</script>""",
 def main():
     index_path = RAW / "index.json"
     if not index_path.exists():
-        raise SystemExit("Pehle `python crawl.py` chalao (output/raw/index.json nahi mila).")
+        raise SystemExit("Run `python crawl.py` first (output/raw/index.json not found).")
     index = json.loads(index_path.read_text("utf-8"))
 
     courses, pages = [], []
@@ -63,12 +63,12 @@ def main():
         pages.append({"url": url, "title": meta["title"], "text": soup.get_text("\n", strip=True)})
         courses.extend(extract_courses(soup, url))
 
-    # fallback dump: har page ka plain text, taaki kuch bhi miss na ho
+    # fallback dump: plain text of every page, so nothing gets missed
     (OUT / "pages.json").write_text(json.dumps(pages, indent=2, ensure_ascii=False), "utf-8")
 
     if not courses:
-        print(f"Koi course extract nahi hua ({len(pages)} pages parsed).")
-        print("output/pages.json dekho aur extract_courses() ko real structure ke hisaab se edit karo.")
+        print(f"No courses extracted ({len(pages)} pages parsed).")
+        print("Check output/pages.json and edit extract_courses() to match the real structure.")
         return
 
     keys = list(dict.fromkeys(k for c in courses for k in c))

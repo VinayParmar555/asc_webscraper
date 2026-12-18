@@ -53,8 +53,8 @@ def main():
         dump_page(page, "acadmenu", out)
 
         input(
-            "\nAb browser mein khud us page pe jao jahan course list / descriptions dikhte hain,"
-            "\nphir yahan Enter dabao (us page ka bhi dump ban jayega)... "
+            "\nNow navigate in the browser to the page that shows the course list / descriptions,"
+            "\nthen press Enter here (that page will be dumped too)... "
         )
         dump_page(page, "manual", out)
         (out / "network_index.json").write_text(json.dumps(calls, indent=2), encoding="utf-8")

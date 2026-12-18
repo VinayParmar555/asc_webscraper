@@ -1,7 +1,7 @@
 """Step 2: crawl pages (after login) and save raw HTML to output/raw/.
 
-Raw HTML saved hota hai, taaki parsing baar-baar offline ho sake (server pe load nahi).
-Resume supported: dobara chalao to already-fetched pages skip ho jayenge.
+Raw HTML is saved so parsing can be repeated offline (no extra load on the server).
+Resume is supported: re-running skips pages that were already fetched.
 
 Examples:
     python crawl.py --depth 2 --max-pages 100
@@ -94,7 +94,7 @@ def main():
         ctx.storage_state(path="auth.json")
         browser.close()
 
-    print(f"\nDone. {fetched_now} naye pages fetched, total {len(index)} -> {raw}")
+    print(f"\nDone. {fetched_now} new pages fetched, total {len(index)} -> {raw}")
 
 
 if __name__ == "__main__":
