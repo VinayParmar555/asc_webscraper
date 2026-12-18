@@ -1,0 +1,5 @@
+.env
+auth.json
+output/
+__pycache__/
+.venv/
