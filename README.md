@@ -56,7 +56,7 @@ pandoc later and run `python crawl.py --markdown-only`.
 | `python crawl.py --all --headless` | Runs the browser without a visible window. |
 | `python crawl.py --help` | Lists all options. |
 | `python crawl.py --markdown-only` | Rebuilds the Markdown files from saved pages (needs pandoc, no login). |
-| `python parse.py` | Writes `output/courses.json`, `courses.csv` and `courses.html` (searchable). |
+| `python parse.py` | Writes `output/courses.html` (one searchable page of all courses). |
 
 Output:
 - `output/raw/courses/combined.md` - all courses. Keep the `<!-- course: ... -->` lines; the crawler and `parse.py` use them.
