@@ -48,10 +48,15 @@ pandoc later and run `python crawl.py --markdown-only`.
 | `python crawl.py --depts AE` | One department, all its courses. |
 | `python crawl.py --all` | Every department. Resumes if interrupted and skips courses already in `combined.md`. |
 | `python crawl.py --all --refresh --lists-only` | Re-fetches only the department course lists, to pick up new courses. Then run `python crawl.py --all`. |
+| `python crawl.py --all --year 2026 --semester 2` | Picks the year and semester (1 autumn, 2 spring, 3 summer, 4 winter). |
+| `python crawl.py --all --delay 2` | Seconds between requests (default 1.5, plus a little jitter). |
+| `python crawl.py --all --refresh` | Fetches everything again and replaces what is saved. |
+| `python crawl.py --all --keep-html` | Keeps the course html pages after converting them. |
+| `python crawl.py --all --no-markdown` | Crawls only, skips the pandoc step. |
+| `python crawl.py --all --headless` | Runs the browser without a visible window. |
+| `python crawl.py --help` | Lists all options. |
 | `python crawl.py --markdown-only` | Rebuilds the Markdown files from saved pages (needs pandoc, no login). |
 | `python parse.py` | Writes `output/courses.json`, `courses.csv` and `courses.html` (searchable). |
-
-Options for `crawl.py`: `--year 2026 --semester 2` (1 autumn, 2 spring, 3 summer, 4 winter), `--delay 2`, `--refresh` (fetch again and replace), `--keep-html`, `--no-markdown`, `--headless`, `--help`.
 
 Output:
 - `output/raw/courses/combined.md` - all courses. Keep the `<!-- course: ... -->` lines; the crawler and `parse.py` use them.
