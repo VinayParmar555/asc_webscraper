@@ -169,6 +169,34 @@ def markdown_matches_page(page, md):
     return all(_norm(page[k]) == _norm(md[k]) for k in DETAIL_KEYS)
 
 
+DEPT_DIR = OUT / "courses_by_dept"
+
+
+def write_dept_files(sections):
+    """One Markdown file per course-code prefix (AE.md, ME.md, ...) from {course code: markdown}."""
+    names = {}  # prefix -> department name, from the department list if it was crawled
+    dj = RAW / "departments.json"
+    if dj.exists():
+        for d in json.loads(dj.read_text("utf-8")):
+            for pre in d["deptcd"].split(","):
+                names.setdefault(pre.strip().upper(), d["name"])
+
+    groups = {}
+    for code in sections:
+        m = re.match(r"[A-Za-z]+", code.strip())
+        groups.setdefault(m.group().upper() if m else "OTHER", []).append(code)
+
+    DEPT_DIR.mkdir(parents=True, exist_ok=True)
+    for old in DEPT_DIR.glob("*.md"):  # rebuilt from the full combined.md every time
+        old.unlink()
+    for pre, codes in sorted(groups.items()):
+        title = f"# {pre} - {names[pre]}" if pre in names else f"# {pre}"
+        body = "".join(f"<!-- course: {c} -->\n{sections[c]}\n" for c in sorted(codes))
+        with open(DEPT_DIR / f"{pre}.md", "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(f"{title}\n\n{len(codes)} courses\n\n{body}")
+    print(f"Wrote {len(groups)} department files -> {DEPT_DIR}")
+
+
 def build_combined_markdown(keep_html=False):
     """Convert the saved course pages with pandoc and add them to output/raw/courses/combined.md
 
@@ -188,6 +216,7 @@ def build_combined_markdown(keep_html=False):
     files = sorted(COURSES.glob("*.html"))
     if not files:
         print("\nNo course pages waiting to be converted.")
+        write_dept_files(read_combined())
         return
 
     print(f"\nConverting {len(files)} course pages to Markdown with pandoc...")
@@ -219,6 +248,7 @@ def build_combined_markdown(keep_html=False):
         fh.write(text)
     tmp.replace(COMBINED)
     print(f"Wrote {COMBINED} ({len(sections)} courses)")
+    write_dept_files(sections)
 
     for f in safe_to_delete:  # only after combined.md is safely written
         f.unlink()
