@@ -63,6 +63,12 @@ def safe_name(s):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s).strip("_")
 
 
+def course_number(code):
+    """'CE 410' or 'CE410' -> 410, or None if the code has no number."""
+    m = re.match(r"[A-Za-z]+\s*(\d+)", code.strip())
+    return int(m.group(1)) if m else None
+
+
 def frame_by_name(page, name):
     for fr in page.frames:
         if fr.name == name:
@@ -263,6 +269,7 @@ def main():
     ap.add_argument("--year", type=int, help="academic year, e.g. 2026 (default: what the portal shows)")
     ap.add_argument("--semester", type=int, help="1 autumn, 2 spring, 3 summer, 4 winter (default: portal's)")
     ap.add_argument("--limit-courses", type=int, default=None, help="fetch at most N course detail pages (for tests)")
+    ap.add_argument("--min-level", type=int, default=None, help="only fetch courses whose number is at least this, e.g. 400")
     ap.add_argument("--lists-only", action="store_true", help="skip the course detail pages")
     ap.add_argument("--delay", type=float, default=1.5, help="seconds between requests (plus a little jitter)")
     ap.add_argument("--refresh", action="store_true", help="fetch again even if already saved")
@@ -364,6 +371,9 @@ def main():
 
             # Level 3: each distinct course detail page, once
             todo = sorted(codes)
+            if args.min_level:
+                todo = [c for c in todo if (n := course_number(c)) is not None and n >= args.min_level]
+                print(f"--min-level {args.min_level}: {len(todo)} of {len(codes)} courses")
             if args.limit_courses:
                 todo = todo[: args.limit_courses]
             done = {safe_name(c) for c in read_combined()}  # already converted to combined.md (html deleted)
