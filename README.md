@@ -9,7 +9,7 @@ copy .env.example .env
 
 ### Install pandoc (needed by `crawl.py` to make `combined.md`)
 [Pandoc](https://pandoc.org) converts the saved course pages to Markdown. It must be installed
-and on your `PATH`. You only need the normal pandoc program: no LaTeX or PDF tools.
+and on your `PATH`.
 
 **Windows** (pick one)
 ```powershell
@@ -34,10 +34,7 @@ sudo apt install pandoc        # Debian/Ubuntu (may be an older version, which i
 ```bash
 pandoc --version
 ```
-If this prints a version number, you are done. If it says the command is not found, the
-install folder is not on your `PATH`; reinstall with the installer above or add the folder yourself.
-Without pandoc the crawl still works: it skips the conversion and keeps every html page. Install
-pandoc later and run `python crawl.py --markdown-only`.
+If this prints a version number, you are done.
 
 ## Commands
 
