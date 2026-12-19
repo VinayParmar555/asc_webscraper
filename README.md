@@ -39,56 +39,24 @@ install folder is not on your `PATH`; reinstall with the installer above or add 
 Without pandoc the crawl still works: it skips the conversion and keeps every html page. Install
 pandoc later and run `python crawl.py --markdown-only`.
 
-## Run (in this order)
-1. `python explore.py`  - logs in, dumps the page structure and JSON/XHR calls (`output/explore/`).
-   A browser opens; navigate to the courses page yourself and press Enter in the terminal.
-2. `python crawl.py --depts AE CS DH --limit-courses 10` (test) or `python crawl.py --all` - saves raw HTML to `output/raw/`.
-   When it finishes normally, pandoc adds every saved course page to `output/raw/courses/combined.md`
-   and then deletes that page's html, but only after checking that the markdown matches the page.
-   - Each course in `combined.md` starts with an invisible `<!-- course: AE 152 -->` line. Don't remove these:
-     they tell the crawler which courses are already done and let `parse.py` read the file.
-   - `--keep-html` keeps the course html pages; `--no-markdown` skips the conversion;
-     `python crawl.py --markdown-only` runs just the conversion (no login, no crawling).
-   - Re-running skips courses already in `combined.md`; `--refresh` fetches them again and replaces their section.
-3. `python parse.py`  - writes `output/courses.json`, `courses.csv` and `courses.html` (searchable, single page).
-   It reads the course details from `combined.md` (and from any html pages still on disk).
+## Commands
 
-## Useful commands
+| Command | What it does |
+|---|---|
+| `python explore.py` | One-time: logs in and dumps the portal page structure to `output/explore/`. A browser opens; go to the page you want, press Enter in the terminal, type `q` to finish. |
+| `python crawl.py --depts AE CS --limit-courses 10` | Small test run (first prefix code of each department; the limit is the total number of course pages). |
+| `python crawl.py --depts AE` | One department, all its courses. |
+| `python crawl.py --all` | Every department. Resumes if interrupted and skips courses already in `combined.md`. |
+| `python crawl.py --all --refresh --lists-only` | Re-fetches only the department course lists, to pick up new courses. Then run `python crawl.py --all`. |
+| `python crawl.py --markdown-only` | Rebuilds the Markdown files from saved pages (needs pandoc, no login). |
+| `python parse.py` | Writes `output/courses.json`, `courses.csv` and `courses.html` (searchable). |
 
-### Crawl
-```bash
-python crawl.py --depts AE CS DH --limit-courses 10   # small test run
-python crawl.py --depts AE                            # one department, all its courses
-python crawl.py --all                                 # every department (long run, resumes if interrupted)
-python crawl.py --all --lists-only                    # only the department course lists, no course pages
-python crawl.py --all --year 2026 --semester 2        # pick year / semester (1 autumn, 2 spring, 3 summer, 4 winter)
-python crawl.py --all --delay 2                       # seconds between requests (plus a little jitter)
-python crawl.py --all --refresh                       # fetch again even if already saved
-python crawl.py --all --keep-html                     # keep the course html after converting
-python crawl.py --all --no-markdown                   # crawl only, skip the pandoc step
-python crawl.py --all --headless                      # run the browser without a visible window
-python crawl.py --help                                # all options
-```
-- `--depts` takes the first prefix code of a department (e.g. `AE`, `CS`, `DH`).
-- `--limit-courses N` caps the **total** number of course pages across all departments, not per department.
-- If the portal answers "Invalid Access" the crawl stops immediately instead of retrying.
+Options for `crawl.py`: `--year 2026 --semester 2` (1 autumn, 2 spring, 3 summer, 4 winter), `--delay 2`, `--refresh` (fetch again and replace), `--keep-html`, `--no-markdown`, `--headless`, `--help`.
 
-### Convert to Markdown (needs pandoc, no login)
-```bash
-python crawl.py --markdown-only                       # convert saved pages into combined.md, delete their html
-python crawl.py --markdown-only --keep-html           # same, but keep the html files
-pandoc --version                                      # check that pandoc is installed
-```
-
-### Build the output files
-```bash
-python parse.py                                       # courses./html in output/
-```
-
-### Explore the portal (first-time setup)
-```bash
-python explore.py                                     # log in and dump the page structure
-```
+Output:
+- `output/raw/courses/combined.md` - all courses. Keep the `<!-- course: ... -->` lines; the crawler and `parse.py` use them.
+- `output/courses_by_dept/` - one file per department prefix (`AE.md`, `ME.md`, ...).
+- If the portal answers "Invalid Access", the crawl stops immediately.
 
 ## Notes
 - Never push `.env` or `auth.json` (session cookies) to git (both are in `.gitignore`).
