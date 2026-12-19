@@ -1,4 +1,4 @@
-# ASC course scraper
+# ASC Course Scraper
 
 ## Setup
 ```bash
