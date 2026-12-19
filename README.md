@@ -43,6 +43,7 @@ If this prints a version number, you are done.
 | `python explore.py` | One-time: logs in and dumps the portal page structure to `output/explore/`. A browser opens; go to the page you want, press Enter in the terminal, type `q` to finish. |
 | `python crawl.py --depts AE CS --limit-courses 10` | Small test run (first prefix code of each department; the limit is the total number of course pages). |
 | `python crawl.py --depts AE` | One department, all its courses. |
+| `python crawl.py --depts AE ME CE HS --min-level 400` | Fetches only courses whose number is at least 400 (CE 410, CE 598, ...). Works with `--all` or any `--depts`. Lower-level courses are skipped; a later run without `--min-level` fetches them. |
 | `python crawl.py --all` | Every department. Resumes if interrupted and skips courses already in `combined.md`. |
 | `python crawl.py --all --refresh --lists-only` | Re-fetches only the department course lists, to pick up new courses. Then run `python crawl.py --all`. |
 | `python crawl.py --all --year 2026 --semester 2` | Picks the year and semester (1 autumn, 2 spring, 3 summer, 4 winter). |
