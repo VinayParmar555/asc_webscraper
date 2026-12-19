@@ -1,17 +1,17 @@
-"""Step 3: parse the saved HTML (offline) into courses / offerings files.
+"""Step 3: parse the saved HTML / Markdown (offline) into one searchable page, output/courses.html.
 
 Reads what crawl.py saved in output/raw/:
     departments.json      department list (prefix codes, names, counts)
     lists/*.html          one "Running Courses" list per department
-    courses/*.html        one course detail page per distinct course code
+    courses/*.html        one course detail page per distinct course code (until crawl.py converts
+                          it into courses/combined.md and deletes it; both are read)
 
 Writes:
-    output/offerings.json/.csv   one row per course offering (code, instructor, slot, division, ...)
-    output/courses.json/.csv/.html   one row per distinct course (credits, description, ...)
+    output/courses.html   one row per distinct course (credits, description, departments, ...),
+                          searchable in the browser
 
 Nothing here touches the network, so it can be re-run as often as needed.
 """
-import csv
 import html
 import json
 import re
@@ -146,6 +146,33 @@ def parse_course_detail(html_text):
     return out
 
 
+# combined.md (made by crawl.py with pandoc) holds one section per course, each starting with
+# an invisible marker line:  <!-- course: AE 152 -->
+COMBINED_MD = RAW / "courses" / "combined.md"
+MARKER_RE = re.compile(r"^<!-- course: (.+?) -->\r?\n", re.M)
+
+
+def split_combined(text):
+    """combined.md text -> {course code: that course's markdown}"""
+    parts = MARKER_RE.split(text)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def parse_course_markdown(md_text, course_code=""):
+    """One course's markdown (pandoc gfm pipe table) -> same dict shape as parse_course_detail()."""
+    out = {"course_code": course_code}
+    for line in md_text.splitlines():
+        m = re.match(r"^\|\s*(.+?)\s*\|\s*(.*?)\s*\|\s*$", line)
+        if not m:
+            continue
+        key = DETAIL_FIELDS.get(m.group(1).lower())
+        if key and key not in out:
+            out[key] = clean(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", m.group(2)))  # drop pandoc's backslash escapes
+    for k in DETAIL_KEYS:
+        out.setdefault(k, "")
+    return out
+
+
 def write_html(courses, keys, path):
     head = "".join(f"<th>{html.escape(k)}</th>" for k in keys)
     body = "".join(
@@ -166,15 +193,9 @@ r.style.display=r.innerText.toLowerCase().includes(q)?'':'none')}}</script>""",
     )
 
 
-def write_table(rows, keys, stem):
-    """Write rows to output/<stem>.json and .csv."""
-    flat = [{k: ("; ".join(v) if isinstance(v, list) else v) for k, v in r.items()} for r in rows]
-    (OUT / f"{stem}.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), "utf-8")
-    with open(OUT / f"{stem}.csv", "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(flat)
-    return flat
+def flatten(rows):
+    """Turn list values (e.g. departments) into 'A; B' text so they fit in a table cell."""
+    return [{k: ("; ".join(v) if isinstance(v, list) else v) for k, v in r.items()} for r in rows]
 
 
 def main():
@@ -200,12 +221,13 @@ def main():
             if meta["deptcd"] not in o["departments"]:
                 o["departments"].append(meta["deptcd"])
     offer_rows = list(offerings.values())
-    offer_keys = ["year", "semester", *LIST_COLS, "departments"]
-    write_table(offer_rows, offer_keys, "offerings")
 
     # 2) distinct courses: detail page fields + the departments they were listed under
     details = {}
-    for f in sorted((RAW / "courses").glob("*.html")):
+    if COMBINED_MD.exists():  # pages already converted by crawl.py (their html may be deleted)
+        for code, md in split_combined(COMBINED_MD.read_text("utf-8")).items():
+            details[code] = parse_course_markdown(md, code)
+    for f in sorted((RAW / "courses").glob("*.html")):  # html still on disk wins
         d = parse_course_detail(f.read_text("utf-8"))
         if d["course_code"]:
             details[d["course_code"]] = d
@@ -228,12 +250,10 @@ def main():
             row[k] = d[k] if d else ""
         courses.append(row)
     course_keys = ["course_code", "name", "list_name", "departments", "offerings", "has_detail", *DETAIL_KEYS[1:]]
-    flat = write_table(courses, course_keys, "courses")
-    write_html(flat, course_keys, OUT / "courses.html")
+    write_html(flatten(courses), course_keys, OUT / "courses.html")
 
     missing = sum(1 for c in courses if not c["has_detail"])
-    print(f"{len(offer_rows)} offerings from {len(list_files)} department lists -> output/offerings.json, offerings.csv")
-    print(f"{len(courses)} distinct courses ({missing} without a detail page yet) -> output/courses.json, courses.csv, courses.html")
+    print(f"{len(courses)} distinct courses from {len(list_files)} department lists ({missing} without a detail page yet) -> output/courses.html")
     if dept_names:
         print(f"Departments crawled: {', '.join(sorted({d for o in offer_rows for d in o['departments']}))}")
 

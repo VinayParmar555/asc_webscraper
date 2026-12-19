@@ -7,6 +7,12 @@ Walks three levels, the same way you would by clicking:
 Raw HTML is saved so parsing can be repeated offline (python parse.py). Re-running skips
 every page that is already saved, so an interrupted crawl just continues.
 
+When the crawl finishes normally, pandoc converts every saved course page and adds it to one
+Markdown file, output/raw/courses/combined.md. Each page's html is then deleted, but only once
+its markdown has been written and checked against the page (--keep-html keeps the html).
+Courses already in combined.md count as done, so a re-run does not fetch them again.
+Skip the conversion with --no-markdown; run it alone, without logging in, with --markdown-only.
+
 Pages are opened inside the portal's own content frame with a Referer, like a click would.
 Requests go out one at a time with a delay. If the portal ever answers "Invalid Access" the
 crawl stops at once instead of retrying.
@@ -20,17 +26,28 @@ import argparse
 import json
 import random
 import re
+import shutil
+import subprocess
 import sys
 import time
 from urllib.parse import quote, urljoin
 
 from common import ASC_RE, BASE, OUT, START_URL, login, needs_login, open_session, settle, sync_playwright
 from common import PWTimeout
-from parse import parse_course_list, parse_departments
+from parse import (
+    DETAIL_KEYS,
+    parse_course_detail,
+    parse_course_list,
+    parse_course_markdown,
+    parse_departments,
+    split_combined,
+)
+from textfix import clean_markdown, fix_html
 
 RAW = OUT / "raw"
 LISTS = RAW / "lists"
 COURSES = RAW / "courses"
+COMBINED = COURSES / "combined.md"
 DETAIL_URL = BASE + "/academic/CourseRegistration/Common/crsedetail.jsp?ccd={}&view="
 
 
@@ -130,6 +147,85 @@ def pick(depts, wanted):
     ]
 
 
+def read_combined():
+    """combined.md -> {course code: markdown}  ({} if it does not exist yet)."""
+    return split_combined(COMBINED.read_text("utf-8")) if COMBINED.exists() else {}
+
+
+def html_to_markdown(pandoc, html_text):
+    """Same as:  pandoc page.html -f html -t gfm  (the page is passed on stdin)."""
+    r = subprocess.run([pandoc, "-f", "html", "-t", "gfm"], input=html_text.encode("utf-8"), capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode("utf-8", "replace").strip())
+    return r.stdout.decode("utf-8").replace("\r\n", "\n")
+
+
+def _norm(s):
+    return re.sub(r"\W+", "", s or "").lower()
+
+
+def markdown_matches_page(page, md):
+    """True if reading the markdown back gives the same course data as the html page."""
+    return all(_norm(page[k]) == _norm(md[k]) for k in DETAIL_KEYS)
+
+
+def build_combined_markdown(keep_html=False):
+    """Convert the saved course pages with pandoc and add them to output/raw/courses/combined.md
+
+    For each page this is:  pandoc page.html -f html -t gfm   (pages go through stdin one at a
+    time, so thousands of files never hit the Windows command-line length limit).
+    Every course in combined.md starts with an invisible marker line  <!-- course: AE 152 -->
+    so a later run can skip it, replace it (--refresh) or read it (parse.py).
+
+    A page's html is deleted only after its markdown was written to combined.md AND reading the
+    markdown back gives the same fields as the html. Anything else keeps its html.
+    """
+    pandoc = shutil.which("pandoc")
+    if not pandoc:
+        print("\npandoc not found on PATH, so combined.md was not updated and no html was deleted. "
+              "See the pandoc install steps in README.md, then run: python crawl.py --markdown-only")
+        return
+    files = sorted(COURSES.glob("*.html"))
+    if not files:
+        print("\nNo course pages waiting to be converted.")
+        return
+
+    print(f"\nConverting {len(files)} course pages to Markdown with pandoc...")
+    sections = read_combined()
+    safe_to_delete = []
+    for i, f in enumerate(files, 1):
+        html = fix_html(f.read_text("utf-8"))
+        page = parse_course_detail(html)
+        code = page["course_code"] or f.stem
+        try:
+            md = clean_markdown(html_to_markdown(pandoc, html))
+        except Exception as e:
+            print(f"  pandoc failed on {f.name}, html kept: {e}")
+            continue
+        sections[code] = md.strip() + "\n"
+        if not keep_html:
+            if markdown_matches_page(page, parse_course_markdown(md, code)):
+                safe_to_delete.append(f)
+            else:
+                print(f"  {f.name}: the markdown does not match the page exactly, html kept")
+        if i % 100 == 0:
+            print(f"  {i}/{len(files)}")
+
+    if not sections:
+        return
+    text = "".join(f"<!-- course: {c} -->\n{sections[c]}\n" for c in sorted(sections))
+    tmp = COMBINED.with_name("combined.md.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    tmp.replace(COMBINED)
+    print(f"Wrote {COMBINED} ({len(sections)} courses)")
+
+    for f in safe_to_delete:  # only after combined.md is safely written
+        f.unlink()
+    if safe_to_delete:
+        print(f"Deleted {len(safe_to_delete)} html pages that are now in combined.md")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--depts", nargs="+", metavar="CODE", help="only these departments, e.g. AE CS (first prefix code)")
@@ -140,8 +236,14 @@ def main():
     ap.add_argument("--lists-only", action="store_true", help="skip the course detail pages")
     ap.add_argument("--delay", type=float, default=1.5, help="seconds between requests (plus a little jitter)")
     ap.add_argument("--refresh", action="store_true", help="fetch again even if already saved")
+    ap.add_argument("--no-markdown", action="store_true", help="do not run pandoc at the end (combined.md)")
+    ap.add_argument("--markdown-only", action="store_true", help="only run pandoc on the pages already saved (no crawling)")
+    ap.add_argument("--keep-html", action="store_true", help="keep the course html pages after converting them to combined.md")
     ap.add_argument("--headless", action="store_true")
     args = ap.parse_args()
+    if args.markdown_only:
+        build_combined_markdown(keep_html=args.keep_html)
+        return
     if not args.depts and not args.all:
         sys.exit("Pick departments with --depts AE CS ... for a test, or use --all for the full crawl.")
 
@@ -234,9 +336,10 @@ def main():
             todo = sorted(codes)
             if args.limit_courses:
                 todo = todo[: args.limit_courses]
+            done = {safe_name(c) for c in read_combined()}  # already converted to combined.md (html deleted)
             for i, code in enumerate(todo, 1):
                 f = COURSES / (safe_name(code) + ".html")
-                if f.exists() and not args.refresh:
+                if (f.exists() or safe_name(code) in done) and not args.refresh:
                     continue
                 try:
                     html = get(DETAIL_URL.format(quote(code)), "table")
@@ -269,6 +372,9 @@ def main():
             for msg in failures[:20]:
                 print("  failed:", msg)
 
+    # Crawl finished normally (not blocked, not --lists-only): turn the saved pages into Markdown
+    if not args.no_markdown:
+        build_combined_markdown(keep_html=args.keep_html)
 
 if __name__ == "__main__":
     main()
