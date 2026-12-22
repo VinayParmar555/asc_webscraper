@@ -4,16 +4,21 @@ Course codes `output/courses_by_dept/*.md` ke `<!-- course: ME 104 -->` markers 
 Har (course, year, semester) ke liye ye GET hit karta hai:
     /academic/Grading/statistics/gradstatforcrse.jsp?year=2026&semester=1&txtcrsecode=ME+781&submit=SUBMIT
 
-Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json
-Resume supported (output/grades_cache.json).
+Result page par pehli table poore course ki hoti hai, uske baad section-wise tables
+("Total Grades Given for section M are") aati hain. Sirf poore course ki table li jaati hai.
+
+Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json, output/grades.md
+Resume supported (output/grades_cache.json). Ctrl+C ya "Invalid Access" par bhi cache save hota hai.
 
 Examples:
     python grades.py --dept ME --years 2025 2026
-    python grades.py --years 2024 2025 2026 --semesters 1 2 --delay 0.3
+    python grades.py --years 2024 2025 2026 --semesters 1 2
+    python grades.py --export-only          # cache se csv/json/md dobara banao, portal ko hit kiye bina
 """
 import argparse
 import csv
 import json
+import random
 import re
 import time
 from urllib.parse import urlencode
@@ -30,6 +35,7 @@ COURSE_RE = re.compile(r"<!--\s*course:\s*(.+?)\s*-->")
 GRADE_RE = re.compile(r"^[A-Z]{2}$")
 CACHE = OUT / "grades_cache.json"
 GRADE_LINK = "a:has-text('Grading Statistics')"  # link in the left menu frame
+PARSER_VERSION = 2  # v1 mixed the section tables into the course totals
 
 
 def load_codes(depts):
@@ -48,23 +54,66 @@ def level(code):
     return int(m.group()[:3]) // 100 * 100 if m else 0
 
 
+def _clean(text):
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
 def parse(html):
-    """Result page -> {'found': bool, 'name': str, 'total': int, 'grades': {AA: n, ...}}."""
+    """Result page -> {'found': bool, 'name': str, 'total': int, 'grades': {AA: n, ...}, 'v': 2}.
+
+    The page has one grade table for the whole course ("Total Grades Given for  are") and, for
+    courses with sections, more tables ("Total Grades Given for section M are"). Only the
+    whole-course table is read; the section tables are ignored.
+    """
     soup = BeautifulSoup(html, "lxml")
-    name, total, grades = "", None, {}
+
+    name = ""
     for tr in soup.find_all("tr"):
         cells = tr.find_all(["th", "td"], recursive=False)
-        if len(cells) != 2:
+        if len(cells) == 2 and _clean(cells[0].get_text(" ")) == "Course Name":
+            name = _clean(cells[1].get_text(" "))
+            break
+
+    total, grades, saw_section_table = None, {}, False
+    for table in soup.find_all("table"):
+        head = table.find("th")
+        # innermost table only: the wrapper tables around it also "contain" this th
+        if head is None or head.find_parent("table") is not table:
             continue
-        label = cells[0].get_text(" ", strip=True)
-        value = cells[1].get_text(" ", strip=True)
-        if label == "Course Name":
-            name = value
-        elif label == "Total" and value.isdigit():
-            total = int(value)
-        elif GRADE_RE.match(label) and value.isdigit():
-            grades[label] = int(value)
-    return {"found": bool(grades), "name": name, "total": total, "grades": grades}
+        head_text = _clean(head.get_text(" "))
+        if not head_text.startswith("Total Grades Given"):
+            continue
+        if "section" in head_text.lower():
+            saw_section_table = True
+            continue
+        if grades:  # a second whole-course table is not expected; keep the first
+            continue
+        header_total = None
+        for tr in table.find_all("tr"):
+            cells = tr.find_all(["th", "td"], recursive=False)
+            if len(cells) != 2:
+                continue
+            label = _clean(cells[0].get_text(" "))
+            value = _clean(cells[1].get_text(" "))
+            if not value.isdigit():
+                continue
+            if label.startswith("Total Grades Given"):
+                header_total = int(value)
+            elif label == "Total":
+                total = int(value)
+            elif GRADE_RE.match(label):
+                grades[label] = int(value)
+        if total is None:
+            total = header_total
+
+    return {
+        "found": bool(grades),
+        "name": name,
+        "total": total,
+        "grades": grades,
+        "v": PARSER_VERSION,
+        "sections_only": saw_section_table and not grades,
+    }
 
 
 class AccessBlocked(Exception):
@@ -167,6 +216,22 @@ def fetch(page, state, code, year, sem):
     raise RuntimeError(f"fetch failed: {code} {year} sem{sem} ({last!r})")
 
 
+def load_cache():
+    """Read the cache and drop results written by the old parser that mixed in section tables.
+
+    Those entries have a total that is not the sum of their grades (the last 'Total' row on the
+    page, a section's, overwrote the course total). They are removed so they get fetched again.
+    """
+    cache = json.loads(CACHE.read_text("utf-8")) if CACHE.exists() else {}
+    stale = [
+        k for k, d in cache.items()
+        if d.get("found") and d.get("v") != PARSER_VERSION and sum(d["grades"].values()) != d["total"]
+    ]
+    for k in stale:
+        del cache[k]
+    return cache, len(stale)
+
+
 def save_outputs(cache):
     rows, grade_cols = [], set()
     for key, d in cache.items():
@@ -212,10 +277,27 @@ def main():
     ap.add_argument("--dept", nargs="*", default=None, help="e.g. ME CE (md file ke naam)")
     ap.add_argument("--min-level", type=int, default=None, help="e.g. 400 -> sirf 400+ level courses")
     ap.add_argument("--max-level", type=int, default=None, help="e.g. 400 -> sirf 400 tak")
-    ap.add_argument("--delay", type=float, default=0.3)
+    ap.add_argument("--delay", type=float, default=1.0,
+                    help="seconds between requests (random 0-50%% extra is added); old default was 0.3")
     ap.add_argument("--limit", type=int, default=None, help="sirf pehle N courses (test ke liye)")
+    ap.add_argument("--export-only", action="store_true",
+                    help="cache se grades.csv/json/md banao, portal ko koi request nahi")
     ap.add_argument("--headless", action="store_true")
     args = ap.parse_args()
+
+    cache, dropped = load_cache()
+    if dropped:
+        print(f"{dropped} cached results came from the old parser (section tables mixed in); "
+              "they are dropped and will be fetched again.")
+
+    if args.export_only:
+        if not cache:
+            raise SystemExit("Cache khaali hai (output/grades_cache.json). Pehle python grades.py chalao.")
+        n = save_outputs(cache)
+        print(f"{n} (course, year, sem) records -> output/grades.md, grades.csv, grades.json (no requests made)")
+        if dropped:
+            print(f"Note: {dropped} stale entries are left out. Run without --export-only to fetch them again.")
+        return
 
     codes = load_codes({d.upper() for d in args.dept} if args.dept else None)
     if args.min_level is not None:
@@ -227,42 +309,62 @@ def main():
     if not codes:
         raise SystemExit("Koi course code nahi mila (output/courses_by_dept/*.md check karo).")
 
-    cache = json.loads(CACHE.read_text("utf-8")) if CACHE.exists() else {}
     jobs = [(c, y, s) for c in codes for y in args.years for s in args.semesters]
-    print(f"{len(codes)} courses x {len(args.years)} years x {len(args.semesters)} sems = {len(jobs)} requests")
+    todo = [j for j in jobs if f"{j[0]}|{j[1]}|{j[2]}" not in cache]
+    print(f"{len(codes)} courses x {len(args.years)} years x {len(args.semesters)} sems = {len(jobs)} requests, "
+          f"{len(jobs) - len(todo)} already cached, {len(todo)} to fetch")
 
+    stopped = None
+    done = 0
     with sync_playwright() as p:
         browser, ctx, page = open_session(p, headless=args.headless)
-        # The portal only serves grade pages requested from inside its content frame,
-        # so open the form through the menu once and reuse it as the Referer.
-        state = {"form_url": open_grading_form(page)}
-        done = 0
-        for i, (code, year, sem) in enumerate(jobs, 1):
-            key = f"{code}|{year}|{sem}"
-            if key in cache:
-                continue
-            try:
-                html = fetch(page, state, code, year, sem)
-                if "Course wise Statistics" not in html:
-                    # Unexpected page (login/error/etc.): keep it for inspection, don't cache
-                    (OUT / "debug_last.html").write_text(html, "utf-8")
-                    print(f"[warn] unexpected page for {key} -> output/debug_last.html")
+        try:
+            # The portal only serves grade pages requested from inside its content frame,
+            # so open the form through the menu once and reuse it as the Referer.
+            state = {"form_url": open_grading_form(page)}
+            for i, (code, year, sem) in enumerate(todo, 1):
+                key = f"{code}|{year}|{sem}"
+                try:
+                    html = fetch(page, state, code, year, sem)
+                    if "Course wise Statistics" not in html:
+                        # Unexpected page (login/error/etc.): keep it for inspection, don't cache
+                        (OUT / "debug_last.html").write_text(html, "utf-8")
+                        print(f"[warn] unexpected page for {key} -> output/debug_last.html")
+                        continue
+                    result = parse(html)
+                    if result["sections_only"]:
+                        (OUT / "debug_last.html").write_text(html, "utf-8")
+                        print(f"[warn] {key}: only section tables found, not cached -> output/debug_last.html")
+                        continue
+                    if result["found"] and sum(result["grades"].values()) != result["total"]:
+                        (OUT / "debug_last.html").write_text(html, "utf-8")
+                        print(f"[warn] {key}: grades add up to {sum(result['grades'].values())} "
+                              f"but total is {result['total']} -> output/debug_last.html")
+                    cache[key] = result
+                except AccessBlocked:
+                    stopped = ("The portal answered 'Invalid Access'. Stopping now without retrying; "
+                               "finished results are saved. Wait a while, then run again.")
+                    break
+                except Exception as e:
+                    print(f"[skip] {key} -> {e}")
                     continue
-                cache[key] = parse(html)
-            except Exception as e:
-                print(f"[skip] {key} -> {e}")
-                continue
-            done += 1
-            if cache[key]["found"]:
-                print(f"[{i}/{len(jobs)}] {key}: total={cache[key]['total']}")
-            if done % 25 == 0:
-                CACHE.write_text(json.dumps(cache, ensure_ascii=False), "utf-8")
-            time.sleep(args.delay)
-        browser.close()
+                done += 1
+                if cache[key]["found"]:
+                    print(f"[{i}/{len(todo)}] {key}: total={cache[key]['total']}")
+                if done % 25 == 0:
+                    CACHE.write_text(json.dumps(cache, ensure_ascii=False), "utf-8")
+                time.sleep(args.delay * random.uniform(1.0, 1.5))
+        except KeyboardInterrupt:
+            stopped = "Interrupted. Finished results are saved; run the same command again to continue."
+        finally:
+            CACHE.write_text(json.dumps(cache, ensure_ascii=False), "utf-8")
+            browser.close()
 
-    CACHE.write_text(json.dumps(cache, ensure_ascii=False), "utf-8")
     n = save_outputs(cache)
-    print(f"\nDone. {n} (course, year, sem) records -> output/grades.md, grades.csv, grades.json")
+    print(f"\n{n} (course, year, sem) records -> output/grades.md, grades.csv, grades.json")
+    if stopped:
+        print(stopped)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
