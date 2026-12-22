@@ -89,6 +89,7 @@ Total requests = courses x years x semesters.
 | `python grades.py --dept ME --semesters 1 2 5` | Includes the Project semester. |
 | `python grades.py --years 2022 2023 2024 2025 2026 --semesters 1 2` | Every department, many years (long run). |
 | `python grades.py --years 2024 2025 2026 --headless --delay 1` | Every department, hidden browser, slower and safer. |
+| `python grades.py --export-only` | Rebuilds `grades.csv`, `grades.json` and `grades.md` from the cache with no requests to the portal. |
 
 
 ## Notes
