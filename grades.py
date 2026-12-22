@@ -7,7 +7,8 @@ Har (course, year, semester) ke liye ye GET hit karta hai:
 Result page par pehli table poore course ki hoti hai, uske baad section-wise tables
 ("Total Grades Given for section M are") aati hain. Sirf poore course ki table li jaati hai.
 
-Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json, output/grades.md
+Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json,
+output/grades_by_dept/<DEPT>_grade.md (e.g. ME_grade.md, AE_grade.md)
 Resume supported (output/grades_cache.json). Ctrl+C ya "Invalid Access" par bhi cache save hota hai.
 
 Examples:
@@ -248,25 +249,30 @@ def save_outputs(cache):
         w.writerows(rows)
     (OUT / "grades.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), "utf-8")
 
-    # markdown: har course ka alag section, latest year/sem upar
-    by_code = {}
+    # markdown: har department ki alag file (ME_grade.md, AE_grade.md, ...)
+    by_dept = {}
     for r in rows:
-        by_code.setdefault(r["course_code"], []).append(r)
+        code = r["course_code"]
+        dept = re.match(r"[A-Z]*", code).group() or "OTHER"
+        by_dept.setdefault(dept, {}).setdefault(code, []).append(r)
     gcols = sorted(grade_cols)
-    lines = ["# Grade statistics", ""]
-    for code in sorted(by_code):
-        rs = sorted(by_code[code], key=lambda r: (r["year"], r["semester"]), reverse=True)
-        lines += [
-            f"## {code} - {rs[0]['course_name']}",
-            "",
-            "| Year | Sem | Total | " + " | ".join(gcols) + " |",
-            "|" + "---|" * (3 + len(gcols)),
-        ]
-        for r in rs:
-            counts = " | ".join(str(r.get(g, 0)) for g in gcols)
-            lines.append(f"| {r['year']} | {r['semester']} | {r['total']} | {counts} |")
-        lines.append("")
-    (OUT / "grades.md").write_text("\n".join(lines), "utf-8")
+    md_dir = OUT / "grades_by_dept"
+    md_dir.mkdir(parents=True, exist_ok=True)
+    for dept, by_code in by_dept.items():
+        lines = [f"# {dept} grade statistics", ""]
+        for code in sorted(by_code):
+            rs = sorted(by_code[code], key=lambda r: (r["year"], r["semester"]), reverse=True)
+            lines += [
+                f"## {code} - {rs[0]['course_name']}",
+                "",
+                "| Year | Sem | Total | " + " | ".join(gcols) + " |",
+                "|" + "---|" * (3 + len(gcols)),
+            ]
+            for r in rs:
+                counts = " | ".join(str(r.get(g, 0)) for g in gcols)
+                lines.append(f"| {r['year']} | {r['semester']} | {r['total']} | {counts} |")
+            lines.append("")
+        (md_dir / f"{dept}_grade.md").write_text("\n".join(lines), "utf-8")
     return len(rows)
 
 
@@ -294,7 +300,7 @@ def main():
         if not cache:
             raise SystemExit("Cache khaali hai (output/grades_cache.json). Pehle python grades.py chalao.")
         n = save_outputs(cache)
-        print(f"{n} (course, year, sem) records -> output/grades.md, grades.csv, grades.json (no requests made)")
+        print(f"{n} (course, year, sem) records -> output/grades_by_dept/, grades.csv, grades.json (no requests made)")
         if dropped:
             print(f"Note: {dropped} stale entries are left out. Run without --export-only to fetch them again.")
         return
@@ -361,7 +367,7 @@ def main():
             browser.close()
 
     n = save_outputs(cache)
-    print(f"\n{n} (course, year, sem) records -> output/grades.md, grades.csv, grades.json")
+    print(f"\n{n} (course, year, sem) records -> output/grades_by_dept/, grades.csv, grades.json")
     if stopped:
         print(stopped)
         raise SystemExit(2)
