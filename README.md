@@ -30,12 +30,6 @@ sudo apt install pandoc        # Debian/Ubuntu (may be an older version, which i
 # or download the newest .deb / .tar.gz from https://pandoc.org/installing.html
 ```
 
-**Check it works** - close and reopen your terminal (and VS Code) first so the new `PATH` is picked up, then:
-```bash
-pandoc --version
-```
-If this prints a version number, you are done.
-
 ## Commands
 
 | Command | What it does |
