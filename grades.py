@@ -4,8 +4,8 @@ Course codes `output/courses_by_dept/*.md` ke `<!-- course: ME 104 -->` markers 
 Har (course, year, semester) ke liye ye GET hit karta hai:
     /academic/Grading/statistics/gradstatforcrse.jsp?year=2026&semester=1&txtcrsecode=ME+781&submit=SUBMIT
 
-Result page par pehli table poore course ki hoti hai, uske baad section-wise tables
-("Total Grades Given for section M are") aati hain. Sirf poore course ki table li jaati hai.
+Result page par alag-alag tables hoti hain: bina section wali ("Total Grades Given for  are")
+aur har section ki ("... for section S1 are"). Section M ko chhod kar sab tables jodi jaati hain.
 
 Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json,
 output/grades_by_dept/<DEPT>_grade.md (e.g. ME_grade.md, AE_grade.md)
@@ -36,7 +36,8 @@ COURSE_RE = re.compile(r"<!--\s*course:\s*(.+?)\s*-->")
 GRADE_RE = re.compile(r"^[A-Z]{2}$")
 CACHE = OUT / "grades_cache.json"
 GRADE_LINK = "a:has-text('Grading Statistics')"  # link in the left menu frame
-PARSER_VERSION = 2  # v1 mixed the section tables into the course totals
+PARSER_VERSION = 3  # v1 mixed tables, v2 dropped every section; older results are fetched again
+SKIP_SECTIONS = {"M"}
 
 
 def load_codes(depts):
@@ -60,11 +61,11 @@ def _clean(text):
 
 
 def parse(html):
-    """Result page -> {'found': bool, 'name': str, 'total': int, 'grades': {AA: n, ...}, 'v': 2}.
+    """Result page -> {'found': bool, 'name': str, 'total': int, 'grades': {AA: n, ...}, 'v': 3}.
 
-    The page has one grade table for the whole course ("Total Grades Given for  are") and, for
-    courses with sections, more tables ("Total Grades Given for section M are"). Only the
-    whole-course table is read; the section tables are ignored.
+    The page has one grade table per group: one with no section name ("Total Grades Given for
+    are") and one per section ("... for section S1 are"). The course figures are the sum of all
+    of them except the sections in SKIP_SECTIONS.
     """
     soup = BeautifulSoup(html, "lxml")
 
@@ -75,7 +76,7 @@ def parse(html):
             name = _clean(cells[1].get_text(" "))
             break
 
-    total, grades, saw_section_table = None, {}, False
+    total, grades = 0, {}
     for table in soup.find_all("table"):
         head = table.find("th")
         # innermost table only: the wrapper tables around it also "contain" this th
@@ -84,12 +85,10 @@ def parse(html):
         head_text = _clean(head.get_text(" "))
         if not head_text.startswith("Total Grades Given"):
             continue
-        if "section" in head_text.lower():
-            saw_section_table = True
+        section = re.search(r"\bsection\s+(\S+)\s+are\b", head_text, re.I)
+        if section and section.group(1).upper() in SKIP_SECTIONS:
             continue
-        if grades:  # a second whole-course table is not expected; keep the first
-            continue
-        header_total = None
+        table_total, header_total = None, 0
         for tr in table.find_all("tr"):
             cells = tr.find_all(["th", "td"], recursive=False)
             if len(cells) != 2:
@@ -101,19 +100,17 @@ def parse(html):
             if label.startswith("Total Grades Given"):
                 header_total = int(value)
             elif label == "Total":
-                total = int(value)
+                table_total = int(value)
             elif GRADE_RE.match(label):
-                grades[label] = int(value)
-        if total is None:
-            total = header_total
+                grades[label] = grades.get(label, 0) + int(value)
+        total += header_total if table_total is None else table_total
 
     return {
         "found": bool(grades),
         "name": name,
-        "total": total,
+        "total": total if grades else None,
         "grades": grades,
         "v": PARSER_VERSION,
-        "sections_only": saw_section_table and not grades,
     }
 
 
@@ -218,16 +215,13 @@ def fetch(page, state, code, year, sem):
 
 
 def load_cache():
-    """Read the cache and drop results written by the old parser that mixed in section tables.
+    """Read the cache and drop every result with grades that an older parser wrote.
 
-    Those entries have a total that is not the sum of their grades (the last 'Total' row on the
-    page, a section's, overwrote the course total). They are removed so they get fetched again.
+    Old results can't be trusted even when they add up (one section alone also adds up), so they
+    are all removed and fetched again. "No data" entries stay.
     """
     cache = json.loads(CACHE.read_text("utf-8")) if CACHE.exists() else {}
-    stale = [
-        k for k, d in cache.items()
-        if d.get("found") and d.get("v") != PARSER_VERSION and sum(d["grades"].values()) != d["total"]
-    ]
+    stale = [k for k, d in cache.items() if d.get("found") and d.get("v") != PARSER_VERSION]
     for k in stale:
         del cache[k]
     return cache, len(stale)
@@ -293,12 +287,15 @@ def main():
 
     cache, dropped = load_cache()
     if dropped:
-        print(f"{dropped} cached results came from the old parser (section tables mixed in); "
+        print(f"{dropped} cached results came from an older parser; "
               "they are dropped and will be fetched again.")
 
     if args.export_only:
         if not cache:
             raise SystemExit("Cache khaali hai (output/grades_cache.json). Pehle python grades.py chalao.")
+        if not any(d["found"] for d in cache.values()):
+            raise SystemExit("No up-to-date grade results in the cache, so the output files are left as they are. "
+                             "Run without --export-only to fetch them.")
         n = save_outputs(cache)
         print(f"{n} (course, year, sem) records -> output/grades_by_dept/, grades.csv, grades.json (no requests made)")
         if dropped:
@@ -338,10 +335,6 @@ def main():
                         print(f"[warn] unexpected page for {key} -> output/debug_last.html")
                         continue
                     result = parse(html)
-                    if result["sections_only"]:
-                        (OUT / "debug_last.html").write_text(html, "utf-8")
-                        print(f"[warn] {key}: only section tables found, not cached -> output/debug_last.html")
-                        continue
                     if result["found"] and sum(result["grades"].values()) != result["total"]:
                         (OUT / "debug_last.html").write_text(html, "utf-8")
                         print(f"[warn] {key}: grades add up to {sum(result['grades'].values())} "
