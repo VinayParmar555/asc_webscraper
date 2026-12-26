@@ -1,20 +1,20 @@
 """Grade statistics scraper (manual.png = form, manual2.png = result page).
 
-Course codes `output/courses_by_dept/*.md` ke `<!-- course: ME 104 -->` markers se aate hain.
-Har (course, year, semester) ke liye ye GET hit karta hai:
+Course codes come from the `<!-- course: ME 104 -->` markers in `output/courses_by_dept/*.md`.
+For each (course, year, semester) the script sends this GET request:
     /academic/Grading/statistics/gradstatforcrse.jsp?year=2026&semester=1&txtcrsecode=ME+781&submit=SUBMIT
 
-Result page par alag-alag tables hoti hain: bina section wali ("Total Grades Given for  are")
-aur har section ki ("... for section S1 are"). Section M ko chhod kar sab tables jodi jaati hain.
+The result page has separate tables: one with no section name ("Total Grades Given for  are")
+and one per section ("... for section S1 are"). All tables are added up except section M.
 
 Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json,
 output/grades_by_dept/<DEPT>_grade.md (e.g. ME_grade.md, AE_grade.md)
-Resume supported (output/grades_cache.json). Ctrl+C ya "Invalid Access" par bhi cache save hota hai.
+Resume is supported (output/grades_cache.json). The cache is also saved on Ctrl+C or "Invalid Access".
 
 Examples:
     python grades.py --dept ME --years 2025 2026
     python grades.py --years 2024 2025 2026 --semesters 1 2
-    python grades.py --export-only          # cache se csv/json/md dobara banao, portal ko hit kiye bina
+    python grades.py --export-only          # rebuild csv/json/md from the cache without hitting the portal
 """
 import argparse
 import csv
@@ -243,7 +243,7 @@ def save_outputs(cache):
         w.writerows(rows)
     (OUT / "grades.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), "utf-8")
 
-    # markdown: har department ki alag file (ME_grade.md, AE_grade.md, ...)
+    # markdown: a separate file per department (ME_grade.md, AE_grade.md, ...)
     by_dept = {}
     for r in rows:
         code = r["course_code"]
@@ -273,15 +273,15 @@ def save_outputs(cache):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--years", nargs="+", default=["2025", "2026"])
-    ap.add_argument("--semesters", nargs="+", default=["1", "2"], help="1, 2 ya 5 (Project)")
-    ap.add_argument("--dept", nargs="*", default=None, help="e.g. ME CE (md file ke naam)")
-    ap.add_argument("--min-level", type=int, default=None, help="e.g. 400 -> sirf 400+ level courses")
-    ap.add_argument("--max-level", type=int, default=None, help="e.g. 400 -> sirf 400 tak")
+    ap.add_argument("--semesters", nargs="+", default=["1", "2"], help="1, 2 or 5 (Project)")
+    ap.add_argument("--dept", nargs="*", default=None, help="e.g. ME CE (md file names)")
+    ap.add_argument("--min-level", type=int, default=None, help="e.g. 400 -> only courses at level 400 and above")
+    ap.add_argument("--max-level", type=int, default=None, help="e.g. 400 -> only courses up to level 400")
     ap.add_argument("--delay", type=float, default=1.0,
                     help="seconds between requests (random 0-50%% extra is added); old default was 0.3")
-    ap.add_argument("--limit", type=int, default=None, help="sirf pehle N courses (test ke liye)")
+    ap.add_argument("--limit", type=int, default=None, help="only the first N courses (for testing)")
     ap.add_argument("--export-only", action="store_true",
-                    help="cache se grades.csv/json/md banao, portal ko koi request nahi")
+                    help="build grades.csv/json/md from the cache, no requests to the portal")
     ap.add_argument("--headless", action="store_true")
     args = ap.parse_args()
 
@@ -292,7 +292,7 @@ def main():
 
     if args.export_only:
         if not cache:
-            raise SystemExit("Cache khaali hai (output/grades_cache.json). Pehle python grades.py chalao.")
+            raise SystemExit("The cache is empty (output/grades_cache.json). Run python grades.py first.")
         if not any(d["found"] for d in cache.values()):
             raise SystemExit("No up-to-date grade results in the cache, so the output files are left as they are. "
                              "Run without --export-only to fetch them.")
@@ -310,7 +310,7 @@ def main():
     if args.limit:
         codes = codes[: args.limit]
     if not codes:
-        raise SystemExit("Koi course code nahi mila (output/courses_by_dept/*.md check karo).")
+        raise SystemExit("No course codes found (check output/courses_by_dept/*.md).")
 
     jobs = [(c, y, s) for c in codes for y in args.years for s in args.semesters]
     todo = [j for j in jobs if f"{j[0]}|{j[1]}|{j[2]}" not in cache]
