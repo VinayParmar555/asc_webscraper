@@ -9,6 +9,7 @@ and one per section ("... for section S1 are"). All tables are added up except s
 
 Output: output/grades.csv (wide: AA, AB, ... columns), output/grades.json,
 output/grades_by_dept/<DEPT>_grade.md (e.g. ME_grade.md, AE_grade.md)
+Each course heading shows its slot from the newest course lists saved by crawl.py (output/raw/lists/).
 Resume is supported (output/grades_cache.json). The cache is also saved on Ctrl+C or "Invalid Access".
 
 Examples:
@@ -30,6 +31,7 @@ from playwright.sync_api import TimeoutError as PWTimeout
 from common import (
     ASC_RE, OUT, START_URL, login, needs_login, open_session, settle, sync_playwright,
 )
+from parse import parse_course_list
 
 STAT_URL = "https://asc.iitb.ac.in/academic/Grading/statistics/gradstatforcrse.jsp"
 COURSE_RE = re.compile(r"<!--\s*course:\s*(.+?)\s*-->")
@@ -38,6 +40,39 @@ CACHE = OUT / "grades_cache.json"
 GRADE_LINK = "a:has-text('Grading Statistics')"  # link in the left menu frame
 PARSER_VERSION = 3  # v1 mixed tables, v2 dropped every section; older results are fetched again
 SKIP_SECTIONS = {"M"}
+DAY_SLOT_RE = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)-([A-Z0-9]+)-")
+
+
+def slot_labels(cell):
+    """Slot column of a course list row -> {'11'}, or {'L1', 'L3'} for lab blocks."""
+    parts = [p.strip() for p in cell.split("|") if p.strip()]
+    blocks = [m.group(1) for p in parts if (m := DAY_SLOT_RE.match(p))]
+    head = next((p for p in parts if not DAY_SLOT_RE.match(p)), "")
+    if head.isdigit():
+        return {head}
+    if head:  # 'L' (lab) or 'X': the exact block is in the day entries, e.g. L1, X2
+        return {b for b in blocks if b.startswith(head)} or {head}
+    return {re.sub(r"(?<=\d)[A-C]$", "", b) for b in blocks}
+
+
+def load_slots():
+    """{course code: '11' or 'L1, L3'} from the newest semester's course lists saved by crawl.py."""
+    terms = {}
+    for f in (OUT / "raw" / "lists").glob("*.html"):
+        m = re.search(r"_(\d{4})_(\d+)$", f.stem)
+        if m:
+            terms[f] = (int(m.group(1)), int(m.group(2)))
+    slots = {}
+    for f, term in terms.items():
+        if term != max(terms.values()):
+            continue
+        for row in parse_course_list(f.read_text("utf-8"))[1]:
+            slots.setdefault(row["course_code"], set()).update(slot_labels(row["slot"]))
+
+    def natural(label):
+        return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", label)]
+
+    return {code: ", ".join(sorted(v, key=natural)) for code, v in slots.items() if v}
 
 
 def load_codes(depts):
@@ -250,14 +285,21 @@ def save_outputs(cache):
         dept = re.match(r"[A-Z]*", code).group() or "OTHER"
         by_dept.setdefault(dept, {}).setdefault(code, []).append(r)
     gcols = sorted(grade_cols)
+    slots = load_slots()
     md_dir = OUT / "grades_by_dept"
     md_dir.mkdir(parents=True, exist_ok=True)
     for dept, by_code in by_dept.items():
         lines = [f"# {dept} grade statistics", ""]
         for code in sorted(by_code):
             rs = sorted(by_code[code], key=lambda r: (r["year"], r["semester"]), reverse=True)
+            slot = f" (Slot {slots[code]})" if code in slots else ""
+            name = rs[0]["course_name"] if rs else names[code]
+            title = f"## {code} - {name}{slot}" if name else f"## {code}{slot}"
+            if not rs:
+                lines += [title, "", "No grade data.", ""]
+                continue
             lines += [
-                f"## {code} - {rs[0]['course_name']}",
+                title,
                 "",
                 "| Year | Sem | Total | " + " | ".join(gcols) + " |",
                 "|" + "---|" * (3 + len(gcols)),
